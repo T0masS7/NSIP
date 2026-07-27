@@ -125,8 +125,62 @@ A porta de origem (efémera) muda naturalmente em qualquer ligação normal e n�
 
 ---
 
-## Próximos passos
+## 4. Deteção de port scan
 
-- Contar portas de destino distintas por IP de origem, num intervalo de tempo
-- Definir um limiar (threshold) a partir do qual o comportamento é considerado suspeito
-- Testar com Kali Linux a gerar um scan real (ex: `nmap`)
+Combinando os conceitos anteriores (IP, TCP, portas), construímos um detetor simples de port scan: contar quantas portas de destino _diferentes_ cada IP de origem contactou, e assinalar como suspeito quem ultrapassar um limite definido.
+
+### Estrutura de dados
+
+A escolha de estrutura foi deliberada: um **dicionário** (`dict`) mapeia cada IP de origem a um **set** de portas — o dicionário permite associar cada IP à sua informação, e o set garante que portas repetidas não são contadas duas vezes (se um IP contactar a porta 80 dez vezes, isso conta como "1 porta", não 10).
+
+```python
+from scapy.all import sniff, IP, TCP
+
+pacotes = sniff(timeout=30)
+mapa_ips = {}
+limite = 10
+
+for item in pacotes:
+    if TCP in item:
+        Porta_dst = item[TCP].dport
+        IP_src = item[IP].src
+        if IP_src not in mapa_ips:
+            mapa_ips[IP_src] = {Porta_dst}
+        else:
+            mapa_ips[IP_src].add(Porta_dst)
+
+for ip in mapa_ips:
+    contagem = len(mapa_ips[ip])
+    if contagem > limite:
+        print(f"Endereço IP suspeito {ip}, ultrapassou o limite! ({contagem} portas diferentes)")
+    else:
+        print(f"IP normal {ip} — {contagem} portas diferentes")
+```
+
+### Teste com nmap (Kali Linux)
+
+Para validar o detetor, foi gerado tráfego de scan real a partir do Kali Linux (`192.168.1.101`) contra o Ubuntu Server (`192.168.1.100`), usando a ferramenta `nmap`:
+
+```
+nmap 192.168.1.100
+```
+
+**Output real do detetor:**
+
+```
+Endereço IP suspeito 192.168.1.101, ultrapassou o limite! (812 portas diferentes)
+```
+
+O `nmap`, mesmo sem qualquer opção especial, testa por defeito as 1000 portas mais comuns rapidamente — não foi pensado para ser discreto, mas rápido e eficaz. Isto confirma que scans "básicos" são claramente detetáveis; só técnicas de evasão específicas (scans lentos, distribuídos por vários IPs, fragmentação) tornam a deteção mais difícil.
+
+### Limitações identificadas
+
+**Threshold demasiado sensível para tráfego real:** um limite de 10 portas diferentes é adequado para testes controlados, mas seria pouco realista em produção. Navegação web normal pode facilmente contactar mais de 10 portas/IPs diferentes em poucos segundos (CDNs, analytics, anúncios, fontes de sites diferentes), gerando falsos positivos.
+
+**Falta de granularidade por IP de destino:** a implementação atual conta portas diferentes por IP de origem, sem separar por IP de destino. Isto significa que não distingue "10 portas no mesmo alvo" (fortemente indicativo de scan direcionado) de "10 portas espalhadas por 10 destinos diferentes" (possivelmente navegação normal). Uma versão mais robusta exigiria uma estrutura aninhada — `IP_origem → IP_destino → set de portas` — para avaliar o padrão de forma mais precisa.
+
+### Próximos passos
+
+- Refinar a estrutura de dados para contar portas por par (IP origem, IP destino)
+- Ajustar o threshold com base em tráfego real observado, não um valor arbitrário
+- Considerar também a dimensão temporal (portas diferentes num curto intervalo, não ao longo de toda a captura)
