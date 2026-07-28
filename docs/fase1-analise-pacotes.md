@@ -179,8 +179,61 @@ O `nmap`, mesmo sem qualquer opção especial, testa por defeito as 1000 portas 
 
 **Falta de granularidade por IP de destino:** a implementação atual conta portas diferentes por IP de origem, sem separar por IP de destino. Isto significa que não distingue "10 portas no mesmo alvo" (fortemente indicativo de scan direcionado) de "10 portas espalhadas por 10 destinos diferentes" (possivelmente navegação normal). Uma versão mais robusta exigiria uma estrutura aninhada — `IP_origem → IP_destino → set de portas` — para avaliar o padrão de forma mais precisa.
 
-### Próximos passos
+### Versão 2 — granularidade por par (IP origem, IP destino)
 
-- Refinar a estrutura de dados para contar portas por par (IP origem, IP destino)
-- Ajustar o threshold com base em tráfego real observado, não um valor arbitrário
-- Considerar também a dimensão temporal (portas diferentes num curto intervalo, não ao longo de toda a captura)
+A versão inicial contava portas diferentes apenas por IP de origem, sem separar por destino — não distinguia "muitas portas no mesmo alvo" de "poucas portas espalhadas por vários alvos". Esta segunda versão resolve isso com uma estrutura de dados aninhada.
+
+**Estrutura de dados:** um dicionário de três níveis — `IP_origem → IP_destino → set de portas`. A construção exige distinguir três casos ao processar cada pacote:
+
+- **IP origem nunca visto:** cria a entrada completa de raiz (dicionário interior + set, tudo novo)
+- **IP origem já existe, mas este IP destino é novo para ele:** cria só a entrada do novo destino, sem apagar os destinos já registados
+- **Par (origem, destino) já existe:** apenas adiciona a porta nova ao set já existente
+
+```python
+from scapy.all import sniff, IP, TCP
+
+pacotes = sniff(timeout=30)
+mapa_ips = {}
+limite = 10
+
+for item in pacotes:
+    if TCP in item:
+        Porta_dst = item[TCP].dport
+        IP_src = item[IP].src
+        IP_dst = item[IP].dst
+
+        if IP_src not in mapa_ips:
+            mapa_ips[IP_src] = {IP_dst: {Porta_dst}}
+        else:
+            if IP_dst not in mapa_ips[IP_src]:
+                mapa_ips[IP_src][IP_dst] = {Porta_dst}
+            else:
+                mapa_ips[IP_src][IP_dst].add(Porta_dst)
+
+for ip in mapa_ips:
+    for destino in mapa_ips[ip]:
+        contagem = len(mapa_ips[ip][destino])
+        if contagem > limite:
+            print(f"Endereço IP suspeito {ip} está a contactar muitas portas no destino {destino}! ({contagem} portas diferentes)")
+        else:
+            print(f"IP normal {ip} — {contagem} portas diferentes no destino {destino}")
+```
+
+**Teste com nmap (mesma configuração da versão anterior):**
+
+```
+Endereço IP suspeito 192.168.1.101 está a contactar muitas portas no destino 192.168.1.100! (993 portas diferentes)
+IP normal 192.168.1.100 — 3 portas diferentes no destino 192.168.1.101
+```
+
+**Observações:**
+
+O resultado agora atribui claramente o comportamento suspeito ao par correto (Kali → Ubuntu Server, 993 portas), em vez de um número solto sem contexto de destino.
+
+Interessante: o **Ubuntu Server também aparece na lista**, como IP de origem de 3 portas diferentes contactando o Kali. Isto não é um scan por parte do servidor — são as respostas TCP (SYN-ACK/RST) que o servidor devolve ao Kali durante o scan. O detetor, tal como está, não distingue entre **conexões iniciadas** e **respostas a conexões de terceiros**; conta apenas volume de portas diferentes contactadas, independentemente de quem "começou" a comunicação. Neste caso o threshold (10) ainda separa claramente o atacante (993) da resposta da vítima (3), mas é uma limitação a ter em conta: um sistema de deteção mais maduro distinguiria pacotes SYN (início de ligação) de SYN-ACK/ACK (resposta), para evitar classificar a vítima como também suspeita em cenários com thresholds mais próximos.
+
+### Limitações remanescentes
+
+- Não distingue direção da ligação (quem iniciou vs quem respondeu)
+- Threshold ainda fixo e arbitrário, sem base em tráfego real observado
+- Sem dimensão temporal (a contagem é sobre toda a janela de captura, não sobre picos de atividade num curto intervalo)
