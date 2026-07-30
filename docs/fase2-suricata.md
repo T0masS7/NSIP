@@ -137,3 +137,48 @@ As estatísticas da sessão confirmam a assinatura técnica de um scan: **1000 p
 ### Limitação remanescente
 
 Mesmo com `flags:S` e `track by_both`, a regra ainda não distingue explicitamente entre "muitas portas diferentes" e "muitos pacotes SYN repetidos à mesma porta" (o que seria antes uma tentativa de SYN flood / negação de serviço do que reconhecimento de rede). Esta distinção fica documentada como possível refinamento futuro, não é crítica para o objetivo atual (identificar comportamento de varrimento de portas).
+
+---
+
+## Regra de deteção de brute force
+
+### Diferença face ao port scan
+
+Um port scan caracteriza-se por muitas **portas diferentes** contactadas rapidamente no mesmo destino. Um ataque de brute force é o oposto na dimensão relevante: muitas **tentativas repetidas à mesma porta/serviço**, do mesmo IP de origem, num curto espaço de tempo — tipicamente contra serviços de autenticação como SSH.
+
+Isto implica duas diferenças na regra face às anteriores:
+
+- **Sem restrição de flags SYN:** ao contrário do port scan (onde interessa apenas o pedido inicial), um brute force exige que a ligação **se complete**, para que o cliente consiga enviar credenciais. Restringir a `flags:S` perderia exatamente o tráfego relevante.
+- **`track by_src` em vez de `by_both`:** o destino é sempre o mesmo (a porta 22 do servidor alvo), por isso não há necessidade de separar por par origem-destino — interessa apenas quantas vezes cada IP de origem tentou.
+
+### Regra
+
+```
+alert tcp any any -> any 22 (msg:"Tentativa login brute force"; threshold:type limit, track by_src, count 6, seconds 60; sid:1000003; rev:1;)
+```
+
+Threshold calibrado para separar comportamento humano de automatizado: um utilizador a testar passwords manualmente dificilmente excede 5-6 tentativas por minuto, enquanto uma ferramenta de brute force facilmente ultrapassa esse valor em segundos.
+
+### Teste automatizado (Kali Linux)
+
+Tentativas de ligação SSH geradas em loop, sem completar autenticação:
+
+```bash
+for i in $(seq 1 10); do
+    ssh tomas@192.168.1.100 -o ConnectTimeout=2 -o BatchMode=yes
+done
+```
+
+**Resultado:** as três regras customizadas dispararam simultaneamente para o mesmo tráfego, cada uma da sua perspetiva:
+
+```json
+{"signature_id":1000001,"signature":"Tentaram aceder por ssh"}
+{"signature_id":1000002,"signature":"Possível port scan detetado"}
+{"signature_id":1000003,"signature":"Tentativa login brute force"}
+```
+
+### Observações
+
+Este resultado demonstra como um IDS real opera: múltiplas regras avaliam o mesmo tráfego em paralelo, cada uma sob um critério diferente, sem que haja "uma regra vencedora" — são camadas de deteção complementares.
+
+É também uma confirmação prática da limitação identificada na regra de port scan: por não distinguir "muitas portas diferentes" de "muitas tentativas na mesma porta", o brute force contra a porta 22 também ativa a regra 1000002 (port scan), além da regra 1000003 (brute force) que é a mais especificamente correta para este cenário. Isto reforça a necessidade de, no futuro, tornar as regras mutuamente exclusivas ou hierarquizar a severidade dos alertas consoante a especificidade da deteção.
