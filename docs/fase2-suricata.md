@@ -93,9 +93,47 @@ O Suricata também reconheceu automaticamente a sessão como SSH, extraindo as v
 
 ---
 
-## Próximos passos
+## Regra de deteção de port scan
 
-- Escrever regras adicionais (deteção de port scan, brute force)
-- Testar deteção com tráfego gerado pelo Kali (nmap, hydra)
-- Integrar blocklists da comunidade (Emerging Threats)
-- Ler alertas do `eve.json` via Python e guardar em base de dados (SQLite)
+### Primeira tentativa — threshold simples
+
+```
+alert tcp any any -> any any (msg:"Possível port scan detetado"; threshold:type limit, track by_src, count 10, seconds 10; sid:1000002; rev:1;)
+```
+
+O Suricata suporta a opção `threshold`, equivalente ao `if contagem > limite` do detetor em Python: só gera alerta quando uma condição se repete um determinado número de vezes (`count`) dentro de uma janela de tempo (`seconds`), agrupada por critério (`track by_src` — por IP de origem).
+
+**Limitação identificada:** esta regra tem o mesmo problema de granularidade já encontrado na primeira versão do detetor em Python (Fase 1) — conta qualquer ligação TCP por IP de origem, sem distinguir "muitas portas diferentes no mesmo destino" de "várias ligações normais espalhadas por vários destinos". Confirma que esta limitação não é exclusiva de uma implementação artesanal: é uma característica comum a regras baseadas em threshold simples, mesmo em ferramentas profissionais.
+
+### Versão refinada — pacotes SYN e tracking por par
+
+Um port scan típico (ex: SYN scan do `nmap`, o modo por defeito) não completa o handshake TCP — envia apenas o pacote **SYN** inicial e nunca chega a enviar o **ACK** final, mesmo que a porta esteja aberta (SYN-ACK recebido). Isto distingue-o de tráfego normal, onde a esmagadora maioria das ligações se completa.
+
+```
+alert tcp any any -> any any (msg:"Possível port scan detetado"; flags:S; threshold:type limit, track by_both, count 10, seconds 10; sid:1000002; rev:1;)
+```
+
+Alterações em relação à primeira versão:
+
+- `flags:S` — reage apenas a pacotes com a flag SYN ativa (isolada), sinal mais específico de reconhecimento de rede do que qualquer tráfego TCP
+- `track by_both` — agrupa a contagem pelo par origem+destino (em vez de só origem), evitando confundir "muitos destinos diferentes" com "um único alvo sob varrimento"
+
+### Teste com nmap (Kali Linux)
+
+```
+nmap 192.168.1.100
+```
+
+**Resultado:** múltiplos alertas gerados, um por porta testada, todos com o par de origem/destino correto:
+
+```json
+{"event_type":"alert","src_ip":"192.168.1.101","dest_ip":"192.168.1.100","dest_port":5900,"alert":{"signature_id":1000002,"signature":"Possível port scan detetado"}}
+{"event_type":"alert","src_ip":"192.168.1.101","dest_ip":"192.168.1.100","dest_port":135,...}
+{"event_type":"alert","src_ip":"192.168.1.101","dest_ip":"192.168.1.100","dest_port":80,...}
+```
+
+As estatísticas da sessão confirmam a assinatura técnica de um scan: **1000 pacotes SYN enviados, apenas 1 SYN-ACK recebido (porta aberta), e 1000 RST** (a esmagadora maioria das portas, fechadas, respondeu com reset). O `threshold:type limit` gerou alertas em rajadas correspondentes à atividade real, sem inundar o log com um evento por cada um dos milhares de pacotes.
+
+### Limitação remanescente
+
+Mesmo com `flags:S` e `track by_both`, a regra ainda não distingue explicitamente entre "muitas portas diferentes" e "muitos pacotes SYN repetidos à mesma porta" (o que seria antes uma tentativa de SYN flood / negação de serviço do que reconhecimento de rede). Esta distinção fica documentada como possível refinamento futuro, não é crítica para o objetivo atual (identificar comportamento de varrimento de portas).
