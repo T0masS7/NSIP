@@ -182,3 +182,149 @@ done
 Este resultado demonstra como um IDS real opera: múltiplas regras avaliam o mesmo tráfego em paralelo, cada uma sob um critério diferente, sem que haja "uma regra vencedora" — são camadas de deteção complementares.
 
 É também uma confirmação prática da limitação identificada na regra de port scan: por não distinguir "muitas portas diferentes" de "muitas tentativas na mesma porta", o brute force contra a porta 22 também ativa a regra 1000002 (port scan), além da regra 1000003 (brute force) que é a mais especificamente correta para este cenário. Isto reforça a necessidade de, no futuro, tornar as regras mutuamente exclusivas ou hierarquizar a severidade dos alertas consoante a especificidade da deteção.
+
+---
+
+## Blocklists — Emerging Threats
+
+### Conceito
+
+Até este ponto, as regras customizadas (SSH, port scan, brute force) detetam **comportamento** — padrões de tráfego definidos manualmente. As blocklists seguem uma lógica complementar: em vez de avaliar o comportamento, avaliam a **origem** do tráfego — listas de milhares de endereços IP já reportados como maliciosos (servidores de comando de botnets, IPs associados a scans em massa, spam), mantidas e atualizadas pela comunidade de segurança.
+
+**Emerging Threats Open** é uma das fontes mais usadas, gratuita e atualizada com frequência, usada por organizações reais em produção.
+
+### Trade-off entre as duas abordagens
+
+- **Regras de comportamento** (as customizadas) — funcionam mesmo contra atacantes com IPs nunca antes vistos, porque avaliam o padrão de atividade no momento; têm maior risco de falsos positivos.
+- **Blocklists** — muito precisas para ameaças já conhecidas globalmente, mas cegas a um atacante genuinamente novo, cujo IP ainda não foi reportado por ninguém.
+
+As duas camadas são complementares, não substitutas uma da outra.
+
+### Atualização das regras
+
+O Suricata inclui a ferramenta `suricata-update`, especificamente desenhada para descarregar e gerir regras de fontes externas:
+
+```bash
+sudo suricata-update
+```
+
+Por defeito usa a fonte `--etopen` (Emerging Threats Open). Resultado da primeira execução:
+
+```
+Loaded 67996 rules.
+Enabled 52059 rules.
+Writing rules to /var/lib/suricata/rules/suricata.rules
+```
+
+### Problema encontrado: caminho de regras divergente
+
+Após reiniciar o Suricata, o número de regras carregadas continuava em `rules_loaded: 3` — só as regras customizadas, sem as novas 52 mil.
+
+**Causa:** o `suricata-update` escreve por padrão em `/var/lib/suricata/rules/`, mas a configuração inicial do Suricata (`default-rule-path` em `suricata.yaml`) apontava para `/etc/suricata/rules/` — uma pasta diferente, onde o ficheiro `suricata.rules` das novas regras nunca existiu. O Suricata continuava a encontrar apenas o `local.rules` (as regras customizadas), que tinha sido criado manualmente nesse caminho.
+
+**Correção:**
+
+1. Alterado o `default-rule-path` no `suricata.yaml` para o caminho padrão do `suricata-update`:
+
+```yaml
+default-rule-path: /var/lib/suricata/rules
+```
+
+2. Movido o `local.rules` para o mesmo caminho, já que os ficheiros listados em `rule-files` (sem caminho completo) são resolvidos relativamente ao `default-rule-path`:
+
+```bash
+sudo mv /etc/suricata/rules/local.rules /var/lib/suricata/rules/local.rules
+```
+
+Sem este segundo passo, as regras customizadas deixariam de ser encontradas após a mudança do `default-rule-path` — o ficheiro continuaria fisicamente no caminho antigo, que o Suricata já não consultaria.
+
+### Confirmação
+
+Após reiniciar o serviço, o log de estatísticas confirmou o carregamento correto:
+
+```json
+"detect":{"engines":[{"rules_loaded":52062,"rules_failed":0}]}
+```
+
+52.062 regras carregadas sem falhas — as 52.059 da Emerging Threats mais as 3 customizadas.
+
+### Nota sobre diagnóstico
+
+Uma dificuldade adicional no processo foi confirmar a informação correta: as primeiras leituras do `eve.json` mostravam entradas de estatísticas **desatualizadas**, geradas pela instância anterior do Suricata antes de cada restart. Só a comparação cuidadosa dos timestamps (`last_reload` face à hora real do restart) permitiu perceber que não era um problema persistente, mas sim uma leitura prematura do log antes da nova instância gerar a sua primeira entrada de estatísticas.
+
+### Próximos passos
+
+- Testar deteção com um IP conhecido nas blocklists (ex: listas de teste públicas)
+- Integração Python — ler alertas do `eve.json` e guardar em SQLite---
+
+## Blocklists — Emerging Threats
+
+### Conceito
+
+Até este ponto, as regras customizadas (SSH, port scan, brute force) detetam **comportamento** — padrões de tráfego definidos manualmente. As blocklists seguem uma lógica complementar: em vez de avaliar o comportamento, avaliam a **origem** do tráfego — listas de milhares de endereços IP já reportados como maliciosos (servidores de comando de botnets, IPs associados a scans em massa, spam), mantidas e atualizadas pela comunidade de segurança.
+
+**Emerging Threats Open** é uma das fontes mais usadas, gratuita e atualizada com frequência, usada por organizações reais em produção.
+
+### Trade-off entre as duas abordagens
+
+- **Regras de comportamento** (as customizadas) — funcionam mesmo contra atacantes com IPs nunca antes vistos, porque avaliam o padrão de atividade no momento; têm maior risco de falsos positivos.
+- **Blocklists** — muito precisas para ameaças já conhecidas globalmente, mas cegas a um atacante genuinamente novo, cujo IP ainda não foi reportado por ninguém.
+
+As duas camadas são complementares, não substitutas uma da outra.
+
+### Atualização das regras
+
+O Suricata inclui a ferramenta `suricata-update`, especificamente desenhada para descarregar e gerir regras de fontes externas:
+
+```bash
+sudo suricata-update
+```
+
+Por defeito usa a fonte `--etopen` (Emerging Threats Open). Resultado da primeira execução:
+
+```
+Loaded 67996 rules.
+Enabled 52059 rules.
+Writing rules to /var/lib/suricata/rules/suricata.rules
+```
+
+### Problema encontrado: caminho de regras divergente
+
+Após reiniciar o Suricata, o número de regras carregadas continuava em `rules_loaded: 3` — só as regras customizadas, sem as novas 52 mil.
+
+**Causa:** o `suricata-update` escreve por padrão em `/var/lib/suricata/rules/`, mas a configuração inicial do Suricata (`default-rule-path` em `suricata.yaml`) apontava para `/etc/suricata/rules/` — uma pasta diferente, onde o ficheiro `suricata.rules` das novas regras nunca existiu. O Suricata continuava a encontrar apenas o `local.rules` (as regras customizadas), que tinha sido criado manualmente nesse caminho.
+
+**Correção:**
+
+1. Alterado o `default-rule-path` no `suricata.yaml` para o caminho padrão do `suricata-update`:
+
+```yaml
+default-rule-path: /var/lib/suricata/rules
+```
+
+2. Movido o `local.rules` para o mesmo caminho, já que os ficheiros listados em `rule-files` (sem caminho completo) são resolvidos relativamente ao `default-rule-path`:
+
+```bash
+sudo mv /etc/suricata/rules/local.rules /var/lib/suricata/rules/local.rules
+```
+
+Sem este segundo passo, as regras customizadas deixariam de ser encontradas após a mudança do `default-rule-path` — o ficheiro continuaria fisicamente no caminho antigo, que o Suricata já não consultaria.
+
+### Confirmação
+
+Após reiniciar o serviço, o log de estatísticas confirmou o carregamento correto:
+
+```json
+"detect":{"engines":[{"rules_loaded":52062,"rules_failed":0}]}
+```
+
+52.062 regras carregadas sem falhas — as 52.059 da Emerging Threats mais as 3 customizadas.
+
+### Nota sobre diagnóstico
+
+Uma dificuldade adicional no processo foi confirmar a informação correta: as primeiras leituras do `eve.json` mostravam entradas de estatísticas **desatualizadas**, geradas pela instância anterior do Suricata antes de cada restart. Só a comparação cuidadosa dos timestamps (`last_reload` face à hora real do restart) permitiu perceber que não era um problema persistente, mas sim uma leitura prematura do log antes da nova instância gerar a sua primeira entrada de estatísticas.
+
+### Próximos passos
+
+- Testar deteção com um IP conhecido nas blocklists (ex: listas de teste públicas)
+- Integração Python — ler alertas do `eve.json` e guardar em SQLite
